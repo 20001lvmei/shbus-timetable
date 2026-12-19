@@ -1,0 +1,89 @@
+# MaaS 中转（GitHub Actions）
+# ------------------------------------------------------------
+# 站点主机直连 api.shmaas.net 的 TLS 被掐断（TCP 能连、握手 0 字节），但 GitHub runner 能出网。
+# 这个 workflow 在 runner 上起 relay.py + cloudflared 隧道，把隧道地址通过 FTP 写进站点的
+# wwwroot/cache/relay_url.txt；站点 _shmaas.php 会优先走它（失败自动回退其它中转 → 车来了）。
+#
+# 每 10 分钟检查一次：隧道还活着就直接退出；挂了/没地址就重新起一条。
+# 一条隧道跑约 5 小时 20 分后 job 自动结束，concurrency 会把排队的下一次检查紧接着跑起来
+# （空档 0~10 分钟，期间站点自动回退，不会卡）。
+# 复用本仓库已有的 FTP_SECRETS：FTP_SERVER / FTP_USER / FTP_PASS
+name: maas-relay
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: maas-relay
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check current relay
+        id: check
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+        run: |
+          set -u
+          CUR=$(curl -s -m 20 --user "$FTP_USER:$FTP_PASS" "ftp://$FTP_SERVER/wwwroot/cache/relay_url.txt" | tr -d '\r\n' || true)
+          echo "current relay: [$CUR]"
+          ALIVE=0
+          if [ -n "$CUR" ]; then
+            if curl -s -m 8 "$CUR/health" | grep -q '^ok'; then ALIVE=1; fi
+          fi
+          echo "alive=$ALIVE" >> "$GITHUB_OUTPUT"
+
+      - name: Start relay and tunnel
+        if: steps.check.outputs.alive == '0'
+        id: start
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
+        run: |
+          set -u
+          nohup python3 relay.py > relay.log 2>&1 &
+          sleep 2
+          curl -s -m 5 http://127.0.0.1:8787/health || { echo "relay not up"; cat relay.log; exit 1; }
+          echo
+          curl -sL -m 120 -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          nohup ./cloudflared tunnel --url http://127.0.0.1:8787 --no-autoupdate > cf.log 2>&1 &
+          URL=""
+          for i in $(seq 1 45); do
+            URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cf.log | head -1 || true)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          if [ -z "$URL" ]; then echo "no tunnel url"; tail -40 cf.log; exit 1; fi
+          echo "tunnel: $URL"
+          sleep 6
+          echo "through tunnel: $(curl -s -m 12 "$URL/health" || true)"
+          printf '%s' "$URL" > /tmp/relay_url.txt
+          for i in 1 2 3; do
+            if curl -s -m 30 --user "$FTP_USER:$FTP_PASS" -T /tmp/relay_url.txt "ftp://$FTP_SERVER/wwwroot/cache/relay_url.txt"; then
+              echo "uploaded relay_url.txt"; break
+            fi
+            echo "upload retry $i"; sleep 3
+          done
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Keep alive
+        if: steps.check.outputs.alive == '0'
+        run: |
+          for i in $(seq 1 320); do
+            sleep 60
+            if ! pgrep -f 'cloudflared tunnel' > /dev/null; then
+              echo "tunnel died"; break
+            fi
+          done
+          echo "relay job finished, next check will take over"
