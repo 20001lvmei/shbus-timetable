@@ -40,7 +40,7 @@ jobs:
           # 错开各分片的 FTP 连接，减少主机并发限制
           sleep $(( (SHARD_INDEX - 1) * 4 ))
           mkdir -p data
-          URL="ftp://${FTP_USER}:${FTP_PASS}@${FTP_SERVER}/htdocs/tt-${SHARD}.json"
+          URL="ftp://${FTP_USER}:${FTP_PASS}@${FTP_SERVER}/wwwroot/tt-${SHARD}.json"
           ok=0
           for i in 1 2 3 4; do
             if curl --silent --show-error --connect-timeout 15 -o "data/tt-${SHARD}.json" "$URL"; then ok=1; break; fi
@@ -68,7 +68,7 @@ jobs:
           for i in 1 2 3; do
             if curl --fail --silent --show-error --connect-timeout 15 --ftp-create-dirs \
               -T "data/tt-${SHARD}.json" \
-              "ftp://${FTP_USER}:${FTP_PASS}@${FTP_SERVER}/htdocs/tt-${SHARD}.json"; then
+              "ftp://${FTP_USER}:${FTP_PASS}@${FTP_SERVER}/wwwroot/tt-${SHARD}.json"; then
               echo "uploaded tt-${SHARD}.json"; exit 0
             fi
             echo "第 $i 次上传失败，3 秒后重试"; sleep 3
