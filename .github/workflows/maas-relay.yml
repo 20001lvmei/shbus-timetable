@@ -96,5 +96,12 @@ jobs:
             if ! pgrep -f 'cloudflared tunnel' > /dev/null; then
               echo "tunnel died"; break
             fi
+            # 每 60 秒真实探测一次；隧道解析失败/上游 530 时立即退出，让下一次检查重建
+            P=$(curl -s -m 15 "$URL/traffic/v1/getbusstoparrivedetails/" \
+              -X POST -H 'Content-Type: application/json' -H 'X-Saic-CityCode: 310100' \
+              -d '{"lineName":"63路","stopName":"上海火车站(梅园路)","stopId":"1","direction":"0"}' || true)
+            if ! echo "$P" | grep -q 'stopArriveInfo\|dispatchCarSchedule\|errCode'; then
+              echo "maas probe failed at loop $i, exiting early"; break
+            fi
           done
           echo "relay job finished, next check will take over"
