@@ -8,7 +8,7 @@ permissions:
 # 每片：先通过 FTP 拉回上一轮的文件 → 合并新班次 → 再传回去（不依赖站点访问）
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '*/15 * * * *'
   workflow_dispatch:
 
 concurrency:
