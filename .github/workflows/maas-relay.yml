@@ -38,7 +38,18 @@ jobs:
           echo "current relay: [$CUR]"
           ALIVE=0
           if [ -n "$CUR" ]; then
-            if curl -s -m 8 "$CUR/health" | grep -q '^ok'; then ALIVE=1; fi
+            if curl -s -m 8 "$CUR/health" | grep -q '^ok'; then
+              # /health 只说明隧道活着，转发上游 502 时也必须换新
+              PROBE=$(curl -s -m 15 "$CUR/traffic/v1/getbusstoparrivedetails/" \
+                -X POST -H 'Content-Type: application/json' -H 'X-Saic-CityCode: 310100' \
+                -d '{"lineName":"63路","stopName":"上海火车站(梅园路)","stopId":"1","direction":"0"}' || true)
+              if echo "$PROBE" | grep -q 'stopArriveInfo\|dispatchCarSchedule\|errCode'; then
+                ALIVE=1
+                echo "relay health + maas probe OK"
+              else
+                echo "relay /health ok but maas probe failed, restarting"
+              fi
+            fi
           fi
           echo "alive=$ALIVE" >> "$GITHUB_OUTPUT"
 
