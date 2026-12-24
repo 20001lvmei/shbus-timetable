@@ -90,18 +90,38 @@ jobs:
 
       - name: Keep alive
         if: steps.check.outputs.alive == '0'
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASS: ${{ secrets.FTP_PASS }}
         run: |
-          for i in $(seq 1 320); do
+          for i in $(seq 1 340); do
             sleep 60
-            if ! pgrep -f 'cloudflared tunnel' > /dev/null; then
-              echo "tunnel died"; break
-            fi
-            # 每 60 秒真实探测一次；隧道解析失败/上游 530 时立即退出，让下一次检查重建
+            # 每 60 秒真实探测一次；失败就就地重启 relay + tunnel，不退出 job
             P=$(curl -s -m 15 "$URL/traffic/v1/getbusstoparrivedetails/" \
               -X POST -H 'Content-Type: application/json' -H 'X-Saic-CityCode: 310100' \
               -d '{"lineName":"63路","stopName":"上海火车站(梅园路)","stopId":"1","direction":"0"}' || true)
             if ! echo "$P" | grep -q 'stopArriveInfo\|dispatchCarSchedule\|errCode'; then
-              echo "maas probe failed at loop $i, exiting early"; break
+              echo "probe failed at loop $i, restarting tunnel in-place"
+              pkill -f 'cloudflared tunnel' || true
+              pkill -f 'python3 relay.py' || true
+              sleep 2
+              nohup python3 relay.py > relay.log 2>&1 &
+              sleep 2
+              nohup ./cloudflared tunnel --url http://127.0.0.1:8787 --no-autoupdate > cf.log 2>&1 &
+              NEW=""
+              for j in $(seq 1 40); do
+                NEW=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' cf.log | head -1 || true)
+                [ -n "$NEW" ] && break
+                sleep 2
+              done
+              if [ -n "$NEW" ]; then
+                sleep 5
+                printf '%s' "$NEW" > /tmp/relay_url.txt
+                curl -s -m 30 --user "$FTP_USER:$FTP_PASS" -T /tmp/relay_url.txt "ftp://$FTP_SERVER/wwwroot/cache/relay_url.txt" || true
+                URL="$NEW"
+                echo "restarted tunnel: $URL"
+              fi
             fi
           done
           echo "relay job finished, next check will take over"
