@@ -30,7 +30,13 @@ jobs:
           set -u
           CUR=$(curl -s -m 20 --user "$FTP_USER:$FTP_PASS" "ftp://$FTP_SERVER/wwwroot/cache/relay_url.txt" | tr -d '\r\n' || true)
           ALIVE=0
-          if [ -n "$CUR" ] && curl -s -m 8 "$CUR/health" | grep -q '^ok'; then ALIVE=1; fi
+          if [ -n "$CUR" ] && curl -s -m 8 "$CUR/health" | grep -q '^ok'; then
+            # 隧道活着但转发上游 525/502 时也要触发重建
+            PROBE=$(curl -s -m 15 "$CUR/traffic/v1/getbusstoparrivedetails/" \
+              -X POST -H 'Content-Type: application/json' -H 'X-Saic-CityCode: 310100' \
+              -d '{"lineName":"63路","stopName":"上海火车站(梅园路)","stopId":"1","direction":"0"}' || true)
+            if echo "$PROBE" | grep -q 'stopArriveInfo\|dispatchCarSchedule\|errCode'; then ALIVE=1; fi
+          fi
           echo "relay=[$CUR] alive=$ALIVE"
           if [ "$ALIVE" = "0" ]; then
             curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
